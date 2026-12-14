@@ -1,0 +1,22 @@
+#!/bin/sh
+# Offline stand-in for the two read-only commands used by org-gog.
+set -eu
+fixtures=${ORG_GOG_FIXTURES:-"$(dirname "$0")/fixtures"}
+fail() { echo "$*" >&2; exit 2; }
+[ "$1" = calendar ] && [ "$2" = --account ] &&
+    [ "$4" = --json ] && [ "$5" = --no-input ] || fail "Unexpected gog flags"
+account=$3
+shift 5
+case "$account" in */*|.|..) fail "Invalid fixture account";; esac
+case "$1" in
+    calendars)
+        [ "$2" = --all ] || fail "Expected --all"
+        name=calendars ;;
+    events)
+        [ "$2" = --all-pages ] && [ "$3" = --from ] &&
+            [ "$5" = --to ] && [ "$7" = -- ] || fail "Expected paginated event range"
+        case "$8" in */*) fail "Invalid fixture calendar";; esac
+        name=$8 ;;
+    *) fail "Unsupported command: $1" ;;
+esac
+cat "$fixtures/$account/$name.json"

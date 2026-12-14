@@ -1,0 +1,19 @@
+{
+  "events": [
+    {
+      "id": "meeting-1",
+      "etag": "\"v1\"",
+      "summary": "Board meeting",
+      "location": "Room 3",
+      "start": {"dateTime": "2026-12-14T14:00:00+13:00"},
+      "end": {"dateTime": "2026-12-14T15:30:00+13:00"}
+    },
+    {
+      "id": "retreat",
+      "summary": "Team retreat",
+      "start": {"date": "2026-12-17"},
+      "end": {"date": "2026-12-19"}
+    }
+  ],
+  "nextPageToken": ""
+}
