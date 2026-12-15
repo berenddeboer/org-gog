@@ -1,10 +1,63 @@
 # org-gog
 
-Import Google Calendar into editable Org files from Emacs. Google access is
-read-only. Emacs owns all file changes; [gogcli](https://github.com/steipete/gogcli)
-handles authentication and Calendar requests.
+Import Google Calendar and [Google Tasks](#google-tasks--org) into editable
+Org files. Calendar access is read-only via [gogcli](https://github.com/steipete/gogcli).
+The optional Tasks importer moves tasks into Org using native Emacs HTTP.
 
-## Try it offline
+## Google Tasks → Org
+
+`org-gog-tasks.el` moves open tasks from **one exact, case-sensitive list**
+into a local Org file. It runs independently of Calendar, using Emacs's
+HTTP and OAuth code. Personal Gmail works. No `gog` executable is needed.
+
+1. In [Google Cloud](https://console.cloud.google.com/apis/library/tasks.googleapis.com),
+   enable the **Google Tasks API** for your project. Configure the OAuth
+   consent screen for an external audience and add your Gmail address as a
+   test user if the project is in Testing.
+2. Create an OAuth client of type **Desktop app** and download its JSON.
+   An existing desktop client works too, including a JSON file with
+   `client_id` and `client_secret` at the top level. Use the same project
+   as in step 1.
+3. Load the module in Emacs 29.1+ with GnuTLS and GnuPG available:
+
+```elisp
+(add-to-list 'load-path "~/src/org-gog")
+(require 'org-gog-tasks)
+(setq org-gog-tasks-account "you@gmail.com"
+      org-gog-tasks-client-file "~/.config/gogcli/credentials-personal.json"
+      org-gog-tasks-list "Process Focus"
+      org-gog-tasks-file "~/org/gtd.org"
+      org-gog-tasks-interval 900)
+```
+
+4. Run `M-x org-gog-tasks-authorize`. Sign in with the configured account
+   in your local browser within five minutes. Emacs uses a loopback callback
+   with PKCE, checks the email, then stores the refresh token encrypted
+   using `plstore` in `org-gog-tasks.plstore` under `user-emacs-directory`.
+   Enter your encryption passphrase when prompted. External projects in
+   Testing typically issue refresh tokens that expire after seven days;
+   run the command again to renew access.
+5. Run **`C-u M-x org-gog-tasks-import`** to preview without writing or
+   deleting anything. Run **`M-x org-gog-tasks-import`** to move the tasks.
+   Check `*Messages*` for the result. The destination directory must exist.
+6. Optional: `(org-gog-tasks-auto-import-mode 1)` imports immediately and
+   every 15 minutes. Restart the mode after changing the interval.
+
+Use a dedicated capture list. Google grants read/write access to Tasks
+for the account; the importer requires a single matching list. It appends
+`* TODO` headings, nests open subtasks, copies notes as fixed-width text,
+and maps Google's scheduled date (`due`) to `SCHEDULED` and explicit
+deadline to `DEADLINE`. Recurrence rules are not imported.
+
+The importer skips a destination with unsaved edits. It saves and verifies
+the Org file, checks the list again, then deletes imported tasks child-first
+with their Google versions. Completed tasks, parents with completed children,
+and the list itself stay in Google. If cleanup fails, retry the import.
+Keep the `GOG_TASK_KEY` properties in the destination until cleanup succeeds:
+they prevent duplicate entries on retry. If a task's content changed in
+Google, its new version imports separately to preserve both versions.
+
+## Try Calendar offline
 
 From this checkout, start a separate Emacs with the sample calendar:
 
@@ -25,7 +78,7 @@ Rename the meeting locally, change its time in `team.json`, then run
 fixture to see a title conflict. Use a copy of the fixtures with
 `ORG_GOG_FIXTURES` to experiment without changing the checkout.
 
-## Configure
+## Configure Calendar
 
 Use Emacs 29.1 or newer with Org and an authenticated `gog` on Emacs's
 `exec-path` (or set `org-gog-program` to its absolute path). The target

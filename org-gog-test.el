@@ -149,5 +149,136 @@
       (org-gog-test-import (org-gog-test-event "Changed"))
       (should (equal (concat before before) (buffer-string))))))
 
+
+(require 'org-gog-tasks)
+
+(defconst org-gog-test-tasks
+  '(((id . "child") (parent . "parent") (status . "needsAction")
+     (etag . "\"c\"") (title . "Call Zoë") (notes . "First\n* Second"))
+    ((id . "done") (status . "completed") (title . "Already done"))
+    ((id . "parent") (status . "needsAction") (etag . "\"p\"")
+     (title . "Invoice") (due . "2026-12-22T00:00:00Z")
+     (deadline (date (year . 2026) (month . 12) (day . 23))))))
+
+(defmacro org-gog-test-with-inbox (&rest body)
+  (declare (indent 0))
+  `(let ((file (make-temp-file "org-gog-inbox" nil ".org"))
+         (org-gog-tasks--running nil))
+     (unwind-protect (progn ,@body)
+       (when-let* ((buf (find-buffer-visiting file)))
+         (with-current-buffer buf (set-buffer-modified-p nil))
+         (kill-buffer buf))
+       (delete-file file))))
+
+(ert-deftest org-gog-tasks-paged-move-and-retry ()
+  (org-gog-test-with-inbox
+    (let (deleted fail)
+      (cl-letf (((symbol-function 'org-gog-tasks--request)
+                 (lambda (url callback token &optional _form etag)
+                   (should (equal token "access"))
+                   (cond
+                    (etag
+                     (with-temp-buffer
+                       (insert-file-contents file)
+                       (should (= 2 (how-many "^\\*+ TODO " (point-min) (point-max))))
+                       (should (string-match-p
+                                (regexp-quote "SCHEDULED: <2026-12-22> DEADLINE: <2026-12-23>")
+                                (buffer-string)))
+                       (should (search-forward "** TODO Call Zoë" nil t))
+                       (should (search-forward ": * Second" nil t)))
+                     (when fail (error "Cleanup interrupted"))
+                     (push (cons (file-name-nondirectory url) etag) deleted)
+                     (funcall callback nil))
+                    ((string-match-p "pageToken=next" url)
+                     (funcall callback '((items ((id . "test") (title . "Process Focus"))))))
+                    ((string-match-p "users/@me" url)
+                     (funcall callback '((nextPageToken . "next")
+                                         (items ((id . "other") (title . "Personal"))))))
+                    ((string-suffix-p "/child" url)
+                     (funcall callback (car org-gog-test-tasks)))
+                    ((string-suffix-p "/parent" url)
+                     (let ((task (copy-tree (nth 2 org-gog-test-tasks))))
+                       ;; Deleting the child invalidates the parent's old ETag.
+                       (when deleted (setf (alist-get 'etag task) "\"fresh\""))
+                       (funcall callback task)))
+                    (t
+                     (should (string-match-p "/lists/test/tasks?" url))
+                     (funcall callback `((items . ,org-gog-test-tasks))))))))
+        (setq fail t)
+        (should-error (org-gog-tasks--fetch "access" "me" "Process Focus" file nil))
+        (setq fail nil)
+        (org-gog-tasks--fetch "access" "me" "Process Focus" file nil)
+        (should (equal (reverse deleted) '(("child" . "\"c\"") ("parent" . "\"fresh\""))))))))
+
+(ert-deftest org-gog-tasks-no-delete-after-unsafe-save ()
+  (org-gog-test-with-inbox
+    (let (contacted)
+      (cl-letf (((symbol-function 'org-gog-tasks--request)
+                 (lambda (&rest _) (setq contacted t))))
+        (with-current-buffer (find-file-noselect file)
+          (insert "Unsaved edits")
+          (should-error (org-gog-tasks--process "url" "token" file "list" nil org-gog-test-tasks))
+          (should (equal "Unsaved edits" (buffer-string)))
+          (save-buffer)
+          (cl-letf (((symbol-function 'save-buffer) #'ignore))
+            (should-error (org-gog-tasks--process "url" "token" file "list" nil org-gog-test-tasks))))
+        (should-not contacted)))))
+
+(ert-deftest org-gog-tasks-changed-source ()
+  (org-gog-test-with-inbox
+    (let (deleted)
+      (cl-letf (((symbol-function 'org-gog-tasks--request)
+                 (lambda (_ callback _token &optional _form etag)
+                   (if etag (push etag deleted)
+                     (funcall callback `((items . ,(cdr org-gog-test-tasks))))))))
+        (should-error (org-gog-tasks--process "url" "token" file "list" nil org-gog-test-tasks))
+        (should-not deleted)))))
+
+(ert-deftest org-gog-tasks-ambiguous-list ()
+  (cl-letf (((symbol-function 'org-gog-tasks--request)
+             (lambda (_ callback _token)
+               (funcall callback '((items ((title . "Process Focus") (id . "a"))
+                                          ((title . "Process Focus") (id . "b"))))))))
+    (should-error (org-gog-tasks--fetch "token" "me" "Process Focus" "unused" nil))))
+
+(ert-deftest org-gog-tasks-loopback-oauth ()
+  (cl-letf (((symbol-function 'browse-url)
+             (lambda (url)
+               (let* ((params (url-parse-query-string (cadr (split-string url "?"))))
+                      (redirect (cadr (assoc "redirect_uri" params)))
+                      (state (cadr (assoc "state" params)))
+                      (port (url-port (url-generic-parse-url redirect)))
+                      (socket (open-network-stream "test oauth" nil "127.0.0.1" port)))
+                 (should (equal "S256" (cadr (assoc "code_challenge_method" params))))
+                 (process-send-string socket (format "GET /?state=%s&code=a%%2Fb HTTP/1.1\r\n\r\n" state))))))
+    (let* ((org-gog-tasks-account "test@example.com")
+           (fields (org-gog-tasks--browser-code '((client_id . "app")) (org-gog-tasks--nonce))))
+      (should (equal "a/b" (alist-get 'code fields))))))
+
+(ert-deftest org-gog-tasks-preview-only ()
+  (org-gog-test-with-inbox
+    (unwind-protect
+        (cl-letf (((symbol-function 'org-gog-tasks--request)
+                   (lambda (&rest _) (ert-fail "Unexpected cleanup"))))
+          (org-gog-tasks--process "url" "token" file "list" t org-gog-test-tasks)
+          (should (zerop (file-attribute-size (file-attributes file))))
+          (with-current-buffer "*Google Tasks preview*"
+            (should (string-match-p "Call Zoë" (buffer-string)))
+            (should-not (string-match-p "Already done" (buffer-string)))))
+      (when (get-buffer "*Google Tasks preview*") (kill-buffer "*Google Tasks preview*")))))
+
+(ert-deftest org-gog-tasks-retain-completed-child ()
+  (org-gog-test-with-inbox
+    (let ((tasks (copy-tree org-gog-test-tasks)) deleted)
+      (setf (alist-get 'parent (nth 1 tasks)) "parent")
+      (cl-letf (((symbol-function 'org-gog-tasks--request)
+                 (lambda (url callback _token &optional _form etag)
+                   (cond
+                    (etag (push etag deleted) (funcall callback nil))
+                    ((string-suffix-p "/child" url) (funcall callback (car tasks)))
+                    (t (funcall callback `((items . ,tasks))))))))
+        (org-gog-tasks--process "url" "token" file "list" nil tasks)
+        (should (equal deleted '("\"c\"")))))))
+
 (provide 'org-gog-test)
 ;;; org-gog-test.el ends here
